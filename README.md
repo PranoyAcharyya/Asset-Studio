@@ -29,7 +29,9 @@ filter, and download them individually or as ZIP archives.
 ### Asset Management
 - Asset preview
 - Individual downloads
+- Client-side WebP conversion for raster images, with adjustable quality
 - Bulk ZIP downloads
+- Optional WebP conversion inside ZIP downloads
 - Asset search
 - File-type filtering
 - File size information
@@ -53,6 +55,7 @@ filter, and download them individually or as ZIP archives.
 - Tailwind CSS
 - TanStack Query
 - JSZip
+- Browser-native createImageBitmap and Canvas WebP encoding
 - Lucide React
 
 ## Requirements
@@ -104,6 +107,15 @@ Start production server:
 7. Extracted assets are displayed in the dashboard.
 8. Users can preview and download individual files.
 9. JSZip generates an archive for bulk downloads.
+
+Raster images can also be converted locally to WebP using the browser's
+image decoder and Canvas encoder. The default quality is 85% and can be
+adjusted from 1–100%. Original assets are retained and remain downloadable.
+Browser decoding/encoding support varies by format; unsupported formats show
+an error while preserving the original. SVG and existing WebP files are not
+converted. Animated GIF conversion requires confirmation because the Canvas
+conversion produces a still image. Optional ZIP conversion preserves all
+non-image and already-WebP assets, and ZIP filenames are made unique.
 
 ## PHP File Handling
 

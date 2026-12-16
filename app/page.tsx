@@ -34,6 +34,7 @@ import {
   extractAssets,
   formatBytes,
 } from "@/lib/extractor";
+import { canConvertToWebp, convertToWebp, prepareZipEntries, sizeChange } from "@/lib/webp";
 
 type FilterType =
   | "all"
@@ -70,6 +71,10 @@ export default function Home() {
   const [search, setSearch] = useState("");
   const [dragging, setDragging] = useState(false);
   const [zipBusy, setZipBusy] = useState(false);
+  const [convertingId, setConvertingId] = useState<string | null>(null);
+  const [webpQuality, setWebpQuality] = useState(85);
+  const [zipWebp, setZipWebp] = useState(false);
+  const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<ExtractedAsset | null>(null);
   const [hasProcessed, setHasProcessed] = useState(false);
@@ -183,34 +188,51 @@ export default function Home() {
     [extractMutation]
   );
 
-  // Individual download
-  const downloadOne = (asset: ExtractedAsset) => {
-    const url = URL.createObjectURL(asset.blob);
-
+  const downloadBlob = (blob: Blob, name: string) => {
+    const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = asset.name;
+    a.download = name;
     a.click();
-
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  // Individual original download
+  const downloadOne = (asset: ExtractedAsset) => downloadBlob(asset.blob, asset.name);
+
+  const convertAndDownload = async (asset: ExtractedAsset) => {
+    if (!canConvertToWebp(asset.mime)) return;
+    if (asset.mime.toLowerCase() === "image/gif" && !window.confirm("Animated GIFs are converted as a static image. Continue?")) return;
+    setConvertingId(asset.id);
+    setNotice("");
+    setError("");
+    try {
+      const result = await convertToWebp(asset.blob, asset.name, webpQuality);
+      downloadBlob(result.blob, result.name);
+      const change = sizeChange(asset.size, result.blob.size);
+      setNotice(`${result.name}: ${formatBytes(asset.size)} → ${formatBytes(result.blob.size)} (${change >= 0 ? `${change.toFixed(1)}% smaller` : `${Math.abs(change).toFixed(1)}% larger`}). Original remains available.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "WebP conversion failed. You can still download the original.");
+    } finally {
+      setConvertingId(null);
+    }
   };
 
   // Download all assets as ZIP
   const downloadZip = async () => {
     if (!assets.length) return;
+    if (zipWebp && assets.some((asset) => asset.mime.toLowerCase() === "image/gif") && !window.confirm("Animated GIFs in this ZIP will become static WebP images. Continue?")) return;
 
     setZipBusy(true);
+    setError("");
+    setNotice("");
 
     try {
       const zip = new JSZip();
       const folder = zip.folder("extracted-assets");
 
-      assets.forEach((asset, i) => {
-        folder?.file(
-          asset.name.replace(/\.(?=[^.]+$)/, `-${i + 1}.`),
-          asset.blob
-        );
-      });
+      const { entries, errors: conversionErrors, conversionStats } = await prepareZipEntries(assets, zipWebp, webpQuality);
+      entries.forEach(({ name, blob }) => folder?.file(name, blob));
 
       const blob = await zip.generateAsync({
         type: "blob",
@@ -227,6 +249,14 @@ export default function Home() {
       }-assets.zip`;
 
       a.click();
+
+      if (conversionErrors.length) setError(`ZIP created with originals for ${conversionErrors.length} image(s) whose conversion failed. ${conversionErrors.slice(0, 2).join(" ")}`);
+      if (zipWebp && conversionStats.length) {
+        const originalSize = conversionStats.reduce((sum, item) => sum + item.originalSize, 0);
+        const convertedSize = conversionStats.reduce((sum, item) => sum + item.convertedSize, 0);
+        const change = sizeChange(originalSize, convertedSize);
+        setNotice(`ZIP image conversion: ${formatBytes(originalSize)} → ${formatBytes(convertedSize)} (${change >= 0 ? `${change.toFixed(1)}% smaller` : `${Math.abs(change).toFixed(1)}% larger`}). Non-image assets and existing WebP files were preserved.`);
+      } else if (zipWebp && !conversionErrors.length) setNotice("ZIP created. Non-image assets and existing WebP files were preserved.");
 
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch {
@@ -442,6 +472,15 @@ export default function Home() {
                   {zipBusy ? "Building ZIP…" : "Download all ZIP"}
                 </button>
 
+                <label className="flex items-center gap-2 text-xs text-slate-400">
+                  <input type="checkbox" checked={zipWebp} onChange={(e) => setZipWebp(e.target.checked)} disabled={zipBusy} />
+                  Convert raster images in ZIP
+                </label>
+                <label className="flex items-center gap-2 text-xs text-slate-400">
+                  Quality {webpQuality}%
+                  <input aria-label="WebP quality" type="range" min="1" max="100" value={webpQuality} onChange={(e) => setWebpQuality(Number(e.target.value))} disabled={zipBusy} />
+                </label>
+
                 <input
                   ref={inputRef}
                   type="file"
@@ -543,6 +582,9 @@ export default function Home() {
                       asset={asset}
                       onPreview={() => setPreview(asset)}
                       onDownload={() => downloadOne(asset)}
+                      onConvert={() => convertAndDownload(asset)}
+                      quality={webpQuality}
+                      converting={convertingId === asset.id}
                     />
                   ))}
                 </div>
@@ -635,6 +677,7 @@ export default function Home() {
             </button>
           </div>
         )}
+        {notice && <div role="status" aria-live="polite" className="mx-auto mt-4 max-w-3xl rounded-xl border border-emerald-400/20 bg-emerald-400/[.08] px-4 py-3 text-xs text-emerald-200">{notice}</div>}
 
         {/* FOOTER */}
         <footer className="mt-16 flex flex-col items-center justify-between gap-3 border-t border-white/[.07] pt-6 text-[11px] text-slate-600 md:flex-row">
@@ -712,17 +755,11 @@ export default function Home() {
             </div>
 
             <div className="flex items-center justify-between px-5 py-4">
-              <span className="text-[11px] text-slate-500">
-                Source: {preview.source}
-              </span>
-
-              <button
-                onClick={() => downloadOne(preview)}
-                className="primary-button inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-xs font-semibold text-white"
-              >
-                <ArrowDownToLine size={14} />
-                Download file
-              </button>
+              <span className="text-[11px] text-slate-500">Source: {preview.source}</span>
+              <div className="flex gap-2">
+                <button onClick={() => downloadOne(preview)} className="secondary-button inline-flex items-center gap-2 rounded-lg px-3 py-2.5 text-xs font-semibold"><ArrowDownToLine size={14} />Original</button>
+                {canConvertToWebp(preview.mime) && <button onClick={() => convertAndDownload(preview)} disabled={convertingId === preview.id} className="primary-button inline-flex items-center gap-2 rounded-lg px-3 py-2.5 text-xs font-semibold text-white disabled:opacity-60">{convertingId === preview.id ? <Activity className="animate-spin" size={14} /> : <ArrowDownToLine size={14} />}Convert to WebP</button>}
+              </div>
             </div>
           </div>
         </div>
@@ -766,10 +803,16 @@ function AssetCard({
   asset,
   onPreview,
   onDownload,
+  onConvert,
+  quality,
+  converting,
 }: {
   asset: ExtractedAsset;
   onPreview: () => void;
   onDownload: () => void;
+  onConvert: () => void;
+  quality: number;
+  converting: boolean;
 }) {
   const Icon = iconFor(asset.kind);
 
@@ -827,13 +870,12 @@ function AssetCard({
           </span>
         </div>
 
-        <button
-          onClick={onDownload}
-          className="download-link mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg py-2 text-[11px] font-medium text-violet-200"
-        >
-          <ArrowDownToLine size={13} />
-          Download
+        <button onClick={onDownload} className="download-link mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg py-2 text-[11px] font-medium text-violet-200">
+          <ArrowDownToLine size={13} /> Download Original
         </button>
+        {canConvertToWebp(asset.mime) && <button onClick={onConvert} disabled={converting} aria-label={`Convert ${asset.name} to WebP at ${quality}% quality`} className="secondary-button mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg py-2 text-[11px] font-medium disabled:opacity-60">
+          {converting ? <><Activity size={13} className="animate-spin" /> Converting…</> : <>Convert and Download as WebP</>}
+        </button>}
       </div>
     </div>
   );
